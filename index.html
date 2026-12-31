@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>毅力號：傑澤羅隕石坑探索</title>
+<meta name="description" content="在火星傑澤羅隕石坑遙控 NASA 毅力號探測車和機智號直升機的 3D 擬真探索遊戲。">
+<link rel="icon" href="icons/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2a160d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="毅力號">
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="panel" class="glass">
+    <div id="vname"></div>
+    <div id="stats"></div>
+  </div>
+  <div id="topc" class="glass"><div id="clock"></div><div id="region"></div></div>
+  <div id="topr">
+    <canvas id="mini" width="300" height="300"></canvas>
+    <div id="tbtns">
+      <button class="tb" id="bSwitch" title="切換載具 (Tab)">🚁</button>
+      <button class="tb" id="bCam" title="切換視角 (C)">🎥</button>
+      <button class="tb" id="bMap" title="地圖 (M)">🗺️</button>
+      <button class="tb" id="bPhoto" title="拍照 (P)">📷</button>
+      <button class="tb" id="bMenu" title="設定 (Esc)">⚙️</button>
+    </div>
+  </div>
+  <div id="camlabel"></div>
+  <div id="toasts"></div>
+  <div id="warn"></div>
+  <div id="prompt"></div>
+  <div id="waypt"></div>
+  <div id="score" class="glass"></div>
+  <div id="progress"><div id="progbar"></div><span id="progtxt"></span></div>
+  <div id="reticle"></div>
+  <!-- touch controls -->
+  <div id="joy"><div id="knob"></div></div>
+  <div id="tbtnsR">
+    <button class="act" id="bUp">▲<small>上升</small></button>
+    <button class="act" id="bDown">▼<small>下降</small></button>
+    <button class="act" id="bScan">✦<small>雷射</small></button>
+    <button class="act" id="bCore">⊙<small>取樣</small></button>
+    <button class="act" id="bInfo">ℹ︎<small>資料</small></button>
+  </div>
+</div>
+
+<div id="card" class="modal hidden">
+  <div class="mbox">
+    <button class="x" data-close>✕</button>
+    <h2 id="cTitle"></h2>
+    <div id="cEn" class="en"></div>
+    <p id="cInfo"></p>
+    <canvas id="cSpec" width="560" height="190"></canvas>
+    <div id="cFoot"></div>
+  </div>
+</div>
+
+<div id="map" class="modal hidden">
+  <div class="mbox wide">
+    <button class="x" data-close>✕</button>
+    <h2>傑澤羅隕石坑西側地圖</h2>
+    <div class="maprow">
+      <canvas id="bigmap" width="720" height="720"></canvas>
+      <div id="maplist"></div>
+    </div>
+    <p class="note">點地圖可放導航標記。黃點＝岩石目標、橘點＝地標，未發現的地點不會顯示：開機智號從空中偵察最快。白線是毅力號走過的路。</p>
+  </div>
+</div>
+
+<div id="menu" class="modal hidden">
+  <div class="mbox">
+    <button class="x" data-close>✕</button>
+    <h2>設定</h2>
+    <label class="row"><span>背景音樂</span><input type="checkbox" id="sMusic" checked><input type="range" id="sMusicV" min="0" max="1" step="0.05" value="0.55"></label>
+    <label class="row"><span>音效</span><input type="checkbox" id="sSfx" checked><input type="range" id="sSfxV" min="0" max="1" step="0.05" value="0.8"></label>
+    <label class="row"><span>畫質</span><select id="sQ"><option value="low">低（省電）</option><option value="mid">中</option><option value="high">高</option></select></label>
+    <label class="row"><span>探測車速度</span><select id="sSpeed"><option value="game">遊戲速度（1.5 m/s）</option><option value="real">真實速度（4.2 cm/s）</option></select></label>
+    <label class="row"><span>時間流逝</span><select id="sTime"><option value="1">正常（1 火星日＝40 分鐘）</option><option value="10">快轉 ×10</option><option value="0">停止</option></select></label>
+    <div class="row"><span>時間跳到</span><button class="sm" data-t="0.26">日出</button><button class="sm" data-t="0.5">中午</button><button class="sm" data-t="0.74">日落</button><button class="sm" data-t="0.95">深夜</button></div>
+    <div class="row"><button class="sm" id="bRedeploy">重新部署機智號</button><button class="sm" id="bHelp">操作說明</button><button class="sm" id="bAbout">關於</button></div>
+    <div class="row"><button class="sm danger" id="bReset">重新開始任務</button></div>
+  </div>
+</div>
+
+<div id="help" class="modal hidden">
+  <div class="mbox">
+    <button class="x" data-close>✕</button>
+    <h2>操作說明</h2>
+    <div class="cols">
+      <div>
+        <h3>🚙 毅力號</h3>
+        <p><b>W / S</b> 或 <b>↑ / ↓</b>：前進、後退<br><b>A / D</b>：轉彎；不按前進時會<b>原地轉向</b>（四個角落的車輪會先轉到位）<br><b>F</b>：SuperCam 雷射光譜分析（10 m 內的岩石）<br><b>G</b>：機械手臂鑽取岩芯（貼近目標、停車時）</p>
+        <h3>🚁 機智號</h3>
+        <p><b>空白鍵</b>：起飛、上升　<b>Shift</b>：下降<br><b>W A S D</b>：依鏡頭方向移動　<b>Q / E</b>：旋轉機身<br>旋翼要先加速到 2537 rpm 才能起飛；電池約夠飛 2～3 分鐘，降落後用太陽能充電。</p>
+      </div>
+      <div>
+        <h3>共用</h3>
+        <p><b>Tab</b>：切換毅力號／機智號<br><b>C</b>：切換相機（追蹤、桅杆相機、避障相機、電影鏡頭；機智號有彩色和下視導航相機）<br><b>滑鼠拖曳</b>：轉動視角　<b>滾輪</b>：拉近拉遠（桅杆相機可變焦）<br><b>M</b> 地圖　<b>I</b> 查看資料　<b>P</b> 拍照　<b>Esc</b> 設定</p>
+        <h3>📱 手機</h3>
+        <p>左下搖桿駕駛，右下按鈕做雷射、取樣、上升下降；單指在畫面上拖曳轉視角，兩指捏合縮放。</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="about" class="modal hidden">
+  <div class="mbox">
+    <button class="x" data-close>✕</button>
+    <h2>關於這個遊戲</h2>
+    <p>毅力號、機智號的外型依 NASA/JPL 公布的實際尺寸用程式建模（探測車長 3 m、寬 2.7 m、高 2.2 m、輪徑 52.5 cm；直升機 1.8 kg、旋翼直徑 1.2 m、轉速 2537 rpm）。物理使用火星重力 3.71 m/s²（約地球的 0.38 倍）與稀薄大氣下的飛行模型；探測車有搖臂－轉向架懸吊和四輪原地轉向。</p>
+    <p>地形是參考傑澤羅隕石坑西側（Máaz 熔岩地、Séítah 沙丘、西三角洲與層狀斷崖、Kodiak 孤丘、遠方隕石坑壁）程序生成的縮小版，地點相對位置為示意。天空顏色、藍色夕陽、較小的太陽、火衛一和火衛二依火星實況呈現。</p>
+    <p>所有音樂與音效都是瀏覽器即時合成，沒有使用音檔。任務事件與地名來自 NASA 公開資料；光譜數值為示意。</p>
+    <p class="note">本遊戲為個人學習作品，與 NASA/JPL 無關。</p>
+  </div>
+</div>
+
+<div id="start">
+  <div class="sbox">
+    <div class="kicker">MARS 2020 · JEZERO CRATER</div>
+    <h1>毅力號<span>傑澤羅隕石坑探索</span></h1>
+    <p>遙控 NASA 毅力號探測車和機智號直升機，在火星上尋找古代生命的痕跡。</p>
+    <div id="loadtxt">載入地形中…</div>
+    <div id="startbtns" class="hidden">
+      <button id="bStart" class="big">開始任務</button>
+      <button id="bContinue" class="big alt hidden">繼續上次任務</button>
+    </div>
+    <div class="tips">電腦：W A S D 駕駛、Tab 切換、C 換鏡頭　·　手機：左下搖桿</div>
+  </div>
+</div>
+
+<div id="old" class="hidden">您的瀏覽器版本太舊，請更新 iOS 或改用其他瀏覽器（需要支援 WebGL）。</div>
+<script>
+  window.APP_READY = false;
+  setTimeout(function () { if (!window.APP_READY) { var o = document.getElementById('old'); o.className = ''; } }, 8000);
+</script>
+<script src="game.js?v=1"></script>
+<script>
+  if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); }); }
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "毅力號：傑澤羅隕石坑探索",
+  "short_name": "毅力號",
+  "description": "在火星傑澤羅隕石坑遙控毅力號探測車和機智號直升機的 3D 擬真探索遊戲",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#120a06",
+  "theme_color": "#2a160d",
+  "lang": "zh-Hant",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

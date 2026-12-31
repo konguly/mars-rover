@@ -1,0 +1,15 @@
+{
+  "name": "mars-rover",
+  "version": "1.0.0",
+  "private": true,
+  "description": "毅力號：傑澤羅隕石坑探索",
+  "scripts": {
+    "build": "./build.sh"
+  },
+  "dependencies": {
+    "three": "^0.162.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
