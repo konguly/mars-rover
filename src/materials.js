@@ -43,7 +43,10 @@ export function mats() {
     white: new THREE.MeshStandardMaterial({ color: 0xffffff, map: dustyWhite, roughness: 0.55, metalness: 0.05 }),
     offwhite: new THREE.MeshStandardMaterial({ color: 0xd9d3c7, roughness: 0.6, metalness: 0.05 }),
     alu: new THREE.MeshStandardMaterial({ color: 0xa9a49b, roughness: 0.4, metalness: 0.85 }),
-    wheel: new THREE.MeshStandardMaterial({ color: 0xc4beb4, roughness: 0.45, metalness: 0.8 }),
+    wheel: new THREE.MeshStandardMaterial({ color: 0x6d6a66, roughness: 0.42, metalness: 0.8, side: THREE.DoubleSide }),
+    titan: new THREE.MeshStandardMaterial({ color: 0xc9c4ba, roughness: 0.38, metalness: 0.85 }),
+    gray: new THREE.MeshStandardMaterial({ color: 0x77736d, roughness: 0.5, metalness: 0.6 }),
+    rtgFin: new THREE.MeshStandardMaterial({ color: 0x4a4846, roughness: 0.45, metalness: 0.7 }),
     dark: new THREE.MeshStandardMaterial({ color: 0x2c2a28, roughness: 0.55, metalness: 0.3 }),
     black: new THREE.MeshStandardMaterial({ color: 0x0e0e10, roughness: 0.4, metalness: 0.2 }),
     gold: new THREE.MeshStandardMaterial({ color: 0xffffff, map: gold, roughness: 0.28, metalness: 1 }),
@@ -51,9 +54,9 @@ export function mats() {
     glass: new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.05, metalness: 0.6 }),
     carbon: new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.45, metalness: 0.25 }),
     solar: new THREE.MeshStandardMaterial({ map: solar, roughness: 0.25, metalness: 0.5 }),
-    rtg: new THREE.MeshStandardMaterial({ color: 0x3a3836, roughness: 0.5, metalness: 0.6 }),
+    rtg: new THREE.MeshStandardMaterial({ color: 0x5d5a57, roughness: 0.4, metalness: 0.75 }),
     blue: new THREE.MeshStandardMaterial({ color: 0x2f5d9c, roughness: 0.5, metalness: 0.2 }),
-    red: new THREE.MeshStandardMaterial({ color: 0x9a2a20, roughness: 0.5, metalness: 0.2 }),
+    red: new THREE.MeshStandardMaterial({ color: 0xb8442a, roughness: 0.5, metalness: 0.2 }),
   };
   return M;
 }

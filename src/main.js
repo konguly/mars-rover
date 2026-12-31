@@ -10,6 +10,7 @@ import { Sound } from './audio.js';
 import { height, regionName, colour, SEITAH } from './world.js';
 import { smoothstep, clamp } from './noise.js';
 import { mats } from './materials.js';
+import { earthMars, marsTime, fmtHMS, fmtDur, dsnStation, relayPass, airTemp, pressure } from './ops.js';
 
 const $ = (id) => document.getElementById(id);
 const touchDev = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
@@ -29,7 +30,7 @@ fetch('version.txt', { cache: 'no-store' }).then((r) => r.text()).then((v) => {
 }).catch(() => {});
 
 // ---------- settings
-const S = Object.assign({ q: mobile ? 'mid' : 'high', music: true, musicV: 0.55, sfx: true, sfxV: 0.8, speed: 'game', time: '1' }, JSON.parse(localStorage.getItem('mr.settings') || '{}'));
+const S = Object.assign({ q: mobile ? 'mid' : 'high', music: true, musicV: 0.55, sfx: true, sfxV: 0.8, speed: 'game', time: '1', link: 'comp', tele: !mobile }, JSON.parse(localStorage.getItem('mr.settings') || '{}'));
 const saveSettings = () => localStorage.setItem('mr.settings', JSON.stringify(S));
 
 // ---------- renderer
@@ -114,11 +115,13 @@ beacon.geometry.translate(0, 30, 0); beacon.visible = false; scene.add(beacon);
 // ---------- game state
 const G = {
   active: 'rover', camMode: 0, solT: 0.42, sol: 1, score: 0, tubes: 0, path: [], waypoint: null,
-  scan: null, core: null, started: false, timeScale: +S.time,
+  scan: null, core: null, started: false, timeScale: +S.time, clock: 0, targetMode: false, downMb: 0,
 };
 const MAX_TUBES = 38;
-const ROVER_CAMS = ['追蹤鏡頭', 'Mastcam-Z 桅杆相機', '前方避障相機 Hazcam', '電影鏡頭'];
-const HELI_CAMS = ['追蹤鏡頭', 'RTE 彩色相機', '導航相機（下視黑白）', '電影鏡頭'];
+const ROVER_CAMS = ['追蹤鏡頭', '導航相機 Navcam（桅杆，廣角）', 'Mastcam-Z（變焦，可用滾輪或捏合）', '前避障相機 Front Hazcam', '後避障相機 Rear Hazcam', '電影鏡頭'];
+const HELI_CAMS = ['追蹤鏡頭', 'RTE 彩色相機（前斜下）', '導航相機（下視黑白）', '電影鏡頭'];
+const FEED_ID = { r1: 'NAVCAM_LEFT', r2: 'MCZ_LEFT', r3: 'FRONT_HAZCAM_LEFT_A', r4: 'REAR_HAZCAM_LEFT', h1: 'HELI_RTE', h2: 'HELI_NAV' };
+const cineMode = () => (G.active === 'rover' ? 5 : 3);
 const cam = { yaw: 0, pitch: 0.28, dist: 10, tYaw: 0, tPitch: 0.28, tDist: 10, lookYaw: 0, lookPitch: -0.05, fov: 45, lastUser: -10, cine: 0 };
 
 function startPositions() {
@@ -159,6 +162,33 @@ function toast(msg, ms) {
   setTimeout(() => el.remove(), (ms || 4200) + 700);
   while ($('toasts').children.length > (touchDev ? 2 : 4)) $('toasts').firstChild.remove();
 }
+// ---------- Earth–Mars link: commands and data travel at the speed of light
+const LINK = { owlt: 456, up: [], down: [], hist: [], cur: { fwd: 0, side: 0, hx: 0, hz: 0, up: 0, yaw: 0, act: 'rover' }, lastSent: '', log: [] };
+function linkDelay() {
+  if (S.link === 'direct') return 0;
+  if (S.link === 'comp') return LINK.owlt / 120;
+  return LINK.owlt;
+}
+function updateGeometry() { const e = earthMars(new Date()); LINK.owlt = e.owlt; LINK.au = e.au; LINK.km = e.km; }
+updateGeometry(); setInterval(updateGeometry, 60000);
+// run fn on Mars after the uplink delay
+function cmd(label, fn) {
+  const D = linkDelay();
+  if (D <= 0.01) { fn(); return; }
+  LINK.up.push({ t: G.clock + D, fn, label });
+  LINK.log.unshift({ label, t: G.clock + D });
+  LINK.log.length = Math.min(LINK.log.length, 6);
+  sound.chime('ui');
+  toast('📡 指令已上傳：' + label + '（' + fmtDur(D) + '後抵達火星）', 3500);
+}
+// deliver something to Earth after the downlink delay
+function down(fn) {
+  const D = linkDelay();
+  if (D <= 0.01) { fn(); return; }
+  LINK.down.push({ t: G.clock + D, fn });
+}
+const tm = (msg, ms) => down(() => toast(msg, ms));
+
 function openModal(id) { document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); $(id).classList.remove('hidden'); G.modal = id; }
 function closeModal() { document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); G.modal = null; }
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeModal));
@@ -239,7 +269,7 @@ const toMap = (x, z, W) => [((x - MAP.x0) / MAP.size) * W, ((z - MAP.z0) / MAP.s
 
 function drawMini() {
   const cv = $('mini'), g = cv.getContext('2d'), W = cv.width;
-  const f = G.active === 'rover' ? rover.pos : heli.pos;
+  const f = G.active === 'rover' ? { x: V.rx, z: V.rz } : { x: V.hx, z: V.hz };
   const span = 700; // metres across
   const sc = W / span;
   g.save();
@@ -275,8 +305,9 @@ function drawMarkers(g, P, W, labels) {
     g.beginPath(); g.moveTo(0, -s); g.lineTo(s * 0.7, s * 0.8); g.lineTo(-s * 0.7, s * 0.8); g.closePath(); g.fill(); g.stroke();
     g.restore();
   };
-  veh(rover.pos, rover.heading, '#ffffff', labels ? 9 : 8);
-  veh(heli.pos, heli.yaw, '#6fd3ff', labels ? 7 : 6);
+  veh({ x: V.rx, z: V.rz }, V.rh, '#ffffff', labels ? 9 : 8);
+  veh({ x: V.hx, z: V.hz }, V.hyaw, '#6fd3ff', labels ? 7 : 6);
+  if (G.started && (rover.goal || heli.plan)) { const gp = rover.goal || heli.plan; const [x0, y0] = P(G.active === 'rover' ? V.rx : V.hx, G.active === 'rover' ? V.rz : V.hz); const [x1, y1] = P(gp.x, gp.z); g.setLineDash([4, 4]); g.strokeStyle = '#7dff8a'; g.lineWidth = 2; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.setLineDash([]); }
 }
 
 function drawBig() {
@@ -325,8 +356,11 @@ window.addEventListener('keydown', (e) => {
   if (G.modal && k !== 'm') return;
   if (k === 'h') switchVehicle();
   if (k === 'c') nextCam();
-  if (k === 'f') startScan();
-  if (k === 'g') startCore();
+  if (k === 'f') reqScan();
+  if (k === 'g') reqCore();
+  if (k === 't') toggleTarget();
+  if (k === 'n') reqNav();
+  if (k === 'l') { S.tele = !S.tele; saveSettings(); applyTele(); }
   if (k === 'm') { if (G.modal === 'map') closeModal(); else { openModal('map'); drawBig(); } }
   if (k === 'p') photo();
   if (k === 'i') openInfo();
@@ -354,6 +388,20 @@ canvas.addEventListener('pointermove', (e) => {
   }
   look(dx, dy);
 });
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+canvas.addEventListener('pointerdown', (e) => { G.downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', (e) => {
+  if (!G.targetMode || !G.downAt || Math.hypot(e.clientX - G.downAt[0], e.clientY - G.downAt[1]) > 8) return;
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(terrain.group.children, false)[0];
+  if (!hit) { toast('沒有點到地面，再試一次'); return; }
+  G.waypoint = [hit.point.x, hit.point.z];
+  toggleTarget();
+  const f = G.active === 'rover' ? { x: V.rx, z: V.rz } : { x: V.hx, z: V.hz };
+  toast('🎯 導航目標已設定，距離 ' + Math.round(Math.hypot(hit.point.x - f.x, hit.point.z - f.z)) + ' m。' + K('N', G.active === 'rover' ? 'AutoNav' : '自動飛行') + '出發', 4500);
+});
 const endPtr = (e) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch0 = 0; };
 canvas.addEventListener('pointerup', endPtr); canvas.addEventListener('pointercancel', endPtr);
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoom(e.deltaY * 0.0015); }, { passive: false });
@@ -366,10 +414,10 @@ function look(dx, dy) {
   else { cam.tYaw -= dx * k; cam.tPitch = clamp(cam.tPitch + dy * k, -0.15, 1.45); }
 }
 function zoom(d) {
-  if (firstPerson()) { if (G.active === 'rover' && G.camMode === 1) cam.fov = clamp(cam.fov * (1 + d * 2), 6, 48); }
+  if (firstPerson()) { if (G.active === 'rover' && G.camMode === 2) cam.fov = clamp(cam.fov * (1 + d * 2), 4.5, 19); }
   else cam.tDist = clamp(cam.tDist * (1 + d * 2), G.active === 'heli' ? 1.5 : 4, 80);
 }
-function firstPerson() { return G.camMode === 1 || G.camMode === 2; }
+function firstPerson() { return G.active === 'rover' ? (G.camMode >= 1 && G.camMode <= 4) : (G.camMode === 1 || G.camMode === 2); }
 
 // joystick
 const joyEl = $('joy'), knob = $('knob');
@@ -395,7 +443,7 @@ const tap = (el, fn) => {
   el.addEventListener('touchend', (e) => { e.preventDefault(); firstGesture(); fn(); });
   el.addEventListener('click', (e) => { if (!e.sourceCapabilities || !e.sourceCapabilities.firesTouchEvents) fn(); });
 };
-tap($('bScan'), () => startScan()); tap($('bCore'), () => startCore()); tap($('bInfo'), () => openInfo());
+tap($('bScan'), () => reqScan()); tap($('bCore'), () => reqCore()); tap($('bNav'), () => reqNav()); tap($('bTarget'), () => toggleTarget()); tap($('bTele'), () => { S.tele = !S.tele; saveSettings(); applyTele(); }); tap($('bInfo'), () => openInfo());
 tap($('bSwitch'), () => switchVehicle()); tap($('bCam'), () => nextCam());
 tap($('bMap'), () => { openModal('map'); drawBig(); }); tap($('bPhoto'), () => photo()); tap($('bMenu'), () => openModal('menu'));
 $('mini').addEventListener('click', () => { openModal('map'); drawBig(); });
@@ -407,7 +455,8 @@ function firstGesture() { if (G.started) sound.start(); }
 function applySettingsUI() {
   $('sMusic').checked = S.music; $('sMusicV').value = S.musicV; $('sSfx').checked = S.sfx; $('sSfxV').value = S.sfxV;
   $('sQ').value = S.q; $('sSpeed').value = S.speed; $('sTime').value = S.time;
-  rover.realSpeed = S.speed === 'real'; G.timeScale = +S.time;
+  $('sLink').value = S.link;
+  rover.realSpeed = S.speed === 'real'; G.timeScale = S.time === 'real' ? 0 : +S.time;
 }
 applySettingsUI();
 $('sMusic').addEventListener('change', (e) => { S.music = e.target.checked; sound.setMusic(S.music); saveSettings(); });
@@ -416,8 +465,9 @@ $('sSfx').addEventListener('change', (e) => { S.sfx = e.target.checked; sound.se
 $('sSfxV').addEventListener('input', (e) => { S.sfxV = +e.target.value; sound.setSfx(S.sfx, S.sfxV); saveSettings(); });
 $('sQ').addEventListener('change', (e) => { S.q = e.target.value; saveSettings(); save(); toast('畫質設定會在重新載入後套用'); setTimeout(() => location.reload(), 600); });
 $('sSpeed').addEventListener('change', (e) => { S.speed = e.target.value; rover.realSpeed = S.speed === 'real'; saveSettings(); toast(rover.realSpeed ? '真實速度：毅力號最快每秒 4.2 公分，每小時約 152 公尺' : '遊戲速度：每秒 1.5 公尺'); });
-$('sTime').addEventListener('change', (e) => { S.time = e.target.value; G.timeScale = +S.time; saveSettings(); });
-document.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { G.solT = +b.dataset.t; }));
+$('sTime').addEventListener('change', (e) => { S.time = e.target.value; G.timeScale = S.time === 'real' ? 0 : +S.time; saveSettings(); if (S.time === 'real') toast('現在顯示傑澤羅隕石坑的真實當地時間（Sol ' + marsTime(new Date()).sol + '）'); });
+$('sLink').addEventListener('change', (e) => { S.link = e.target.value; saveSettings(); LINK.hist.length = 0; toast(S.link === 'direct' ? '直接遙控：沒有通訊延遲（現實中做不到）' : S.link === 'comp' ? '壓縮延遲：' + fmtDur(linkDelay()) + '。指令和畫面都會晚到' : '真實延遲：' + fmtDur(LINK.owlt) + '。請用 AutoNav 和飛行計畫，像 JPL 團隊一樣規劃', 6000); });
+document.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { if (S.time === 'real') { S.time = '1'; $('sTime').value = '1'; G.timeScale = 1; saveSettings(); } G.solT = +b.dataset.t; }));
 $('bRedeploy').addEventListener('click', () => {
   const ch = Math.cos(rover.heading), sh = Math.sin(rover.heading);
   heli.place(rover.pos.x + ch * 4 - sh * 2, rover.pos.z - sh * 4 - ch * 2, rover.heading); heli.battery = 1;
@@ -430,21 +480,26 @@ $('bReset').addEventListener('click', () => { if (confirm('確定要清除進度
 // ---------- vehicles / cameras
 function switchVehicle() {
   if (G.scan || G.core) return;
+  if (G.targetMode) toggleTarget();
   G.active = G.active === 'rover' ? 'heli' : 'rover';
-  G.camMode = 0; cam.tDist = G.active === 'heli' ? 6 : 10; cam.tPitch = 0.3;
+  G.camMode = 0; cam.tDist = G.active === 'heli' ? 6 : 10; cam.tPitch = 0.3; showCamLabel();
   $('bSwitch').textContent = G.active === 'rover' ? '🚁' : '🚙';
   toast(G.active === 'heli' ? '切換到機智號直升機。按住空白鍵（或「上升」）起飛' : '切換到毅力號探測車');
   sound.chime('ui');
 }
 function nextCam() {
-  G.camMode = (G.camMode + 1) % 4;
-  cam.fov = 45; cam.lookYaw = 0; cam.lookPitch = G.active === 'heli' && G.camMode === 1 ? -0.35 : -0.08;
+  G.camMode = (G.camMode + 1) % (G.active === 'rover' ? ROVER_CAMS.length : HELI_CAMS.length);
+  cam.fov = 19; cam.lookYaw = 0; cam.lookPitch = -0.08;
   showCamLabel();
 }
 function showCamLabel() {
   $('camlabel').textContent = (G.active === 'rover' ? ROVER_CAMS : HELI_CAMS)[G.camMode];
   canvas.style.filter = G.active === 'heli' && G.camMode === 2 ? 'grayscale(1) contrast(1.15)' : '';
-  $('reticle').style.display = G.active === 'rover' && G.camMode === 1 ? 'block' : 'none';
+  $('reticle').style.display = G.active === 'rover' && (G.camMode === 1 || G.camMode === 2) ? 'block' : 'none';
+  const fid = FEED_ID[(G.active === 'rover' ? 'r' : 'h') + G.camMode];
+  document.body.classList.toggle('feed', !!fid);
+  document.body.classList.toggle('fisheye', G.active === 'rover' && (G.camMode === 3 || G.camMode === 4));
+  $('feedId').textContent = fid || '';
 }
 
 function photo() {
@@ -482,7 +537,7 @@ function inFront(x, z, cone) {
 const genericNames = ['Bellegarde', 'Quartier', 'Issole', 'Coulettes', 'Robine', 'Malay', 'Hahonih', 'Atsah', 'Swift Run', 'Skyland', 'Berea', 'Amalik', 'Lefroy Bay', 'Pilot Mountain', 'Pelican Point', 'Mageik', 'Shuyak', 'Kukaklek', 'Silver Mountain', 'Bunsen Peak'];
 function startScan() {
   if (!G.started || G.scan || G.core) return;
-  if (G.active !== 'rover') { toast('雷射光譜儀 SuperCam 裝在毅力號的桅杆上，請先切換到毅力號'); return; }
+  if (G.active !== 'rover') { tm('雷射光譜儀 SuperCam 裝在毅力號的桅杆上，請先切換到毅力號'); return; }
   let tgt = null, point = null;
   const n = nearestTarget(11, 'rock');
   if (n && inFront(n.t.x, n.t.z, 1.2)) { tgt = n.t; point = new THREE.Vector3(n.t.x, n.t.top - 0.1, n.t.z); }
@@ -494,8 +549,8 @@ function startScan() {
       const d = Math.hypot(r.x - rover.pos.x, r.z - rover.pos.z);
       if (d > 2.2 && d < bd && inFront(r.x, r.z, 1.0)) { bd = d; best = r; }
     }
-    if (!best) { toast('前方 10 m 內沒有適合分析的岩石'); sound.chime('warn'); return; }
-    if (best.scanned) { toast('這塊岩石已經分析過了'); return; }
+    if (!best) { tm('前方 10 m 內沒有適合分析的岩石'); sound.chime('warn'); return; }
+    if (best.scanned) { tm('這塊岩石已經分析過了'); return; }
     point = new THREE.Vector3(best.x, best.y + best.r * best.sy * 0.7, best.z);
     best.scanned = true;
     const name = genericNames[Math.floor((Math.abs(best.x * 7 + best.z * 13)) % genericNames.length)];
@@ -508,21 +563,50 @@ function startScan() {
     tgt = { generic: true, kind: 'rock', name: name + '（' + specs.name + '）', en: 'unnamed target', info: specs.info, spec: specs.spec, scanned: false };
   }
   G.scan = { t: 0, target: tgt, point, shots: 0 };
-  toast('SuperCam 雷射開始分析：' + tgt.name.split('（')[0]);
+  tm('SuperCam 雷射開始分析：' + tgt.name.split('（')[0]);
 }
 function startCore() {
   if (!G.started || G.scan || G.core) return;
-  if (G.active !== 'rover') { toast('鑽取岩芯要用毅力號的機械手臂，請先切換到毅力號'); return; }
-  if (G.tubes >= MAX_TUBES) { toast('樣本管已經用完了'); return; }
+  if (G.active !== 'rover') { tm('鑽取岩芯要用毅力號的機械手臂，請先切換到毅力號'); return; }
+  if (G.tubes >= MAX_TUBES) { tm('樣本管已經用完了'); return; }
   const n = nearestTarget(3.6, 'rock');
-  if (!n || !inFront(n.t.x, n.t.z, 0.75)) { toast('要取樣請把車頭對準目標岩石，開到 3 公尺內（遊戲中只有命名岩石可以取樣）'); sound.chime('warn'); return; }
-  if (Math.abs(rover.v) > 0.02) { toast('取樣前要先停車'); return; }
-  if (n.t.sampled) { toast('這塊岩石已經取過樣本了'); return; }
+  if (!n || !inFront(n.t.x, n.t.z, 0.75)) { tm('要取樣請把車頭對準目標岩石，開到 3 公尺內（遊戲中只有命名岩石可以取樣）'); sound.chime('warn'); return; }
+  if (Math.abs(rover.v) > 0.02) { tm('取樣前要先停車'); return; }
+  if (n.t.sampled) { tm('這塊岩石已經取過樣本了'); return; }
   G.core = { t: 0, target: n.t, phase: 'deploy' };
   const tp = new THREE.Vector3(n.t.x, n.t.top, n.t.z);
   rover.worldToBody(tp, rover.armTarget);
   rover.armWant = true;
-  toast('機械手臂展開，準備鑽取岩芯');
+  tm('機械手臂展開，準備鑽取岩芯');
+}
+function reqScan() {
+  if (!G.started || G.scan || G.core) return;
+  if (G.active !== 'rover') { toast('雷射光譜儀 SuperCam 裝在毅力號的桅杆上，請先切換到毅力號'); return; }
+  cmd('SuperCam 雷射光譜分析', startScan);
+}
+function reqCore() {
+  if (!G.started || G.scan || G.core) return;
+  if (G.active !== 'rover') { toast('鑽取岩芯要用毅力號的機械手臂，請先切換到毅力號'); return; }
+  cmd('機械手臂鑽取岩芯', startCore);
+}
+function toggleTarget() {
+  G.targetMode = !G.targetMode;
+  document.body.classList.toggle('targeting', G.targetMode);
+  toast(G.targetMode ? '🎯 點畫面上的地面，設定導航目標（也可以在地圖上點）' : '已取消選目標', 3000);
+}
+function reqNav() {
+  if (!G.started) return;
+  if (!G.waypoint) { toast('先設定導航目標：點「目標」再點地面，或在地圖上點一下'); if (!G.targetMode) toggleTarget(); return; }
+  const wp = { x: G.waypoint[0], z: G.waypoint[1] };
+  if (G.active === 'rover') {
+    const d = Math.hypot(wp.x - rover.pos.x, wp.z - rover.pos.z);
+    cmd('AutoNav 自主導航 ' + Math.round(d) + ' m', () => { rover.goal = wp; rover.navStuck = 0; tm('🧭 毅力號開始 AutoNav：自己看路、避開岩石，前往目標'); });
+  } else {
+    if (heli.damaged) { toast('機智號旋翼受損，無法飛行'); return; }
+    const d = Math.hypot(wp.x - heli.pos.x, wp.z - heli.pos.z);
+    const alt = Math.min(24, 10 + d / 40);
+    cmd('機智號飛行計畫 ' + Math.round(d) + ' m、高度 ' + Math.round(alt) + ' m', () => { heli.plan = { x: wp.x, z: wp.z, alt, phase: 'up' }; tm('🚁 機智號依飛行計畫自主飛行'); });
+  }
 }
 function openInfo() {
   const n = nearestTarget(G.active === 'heli' ? 40 : 30, null, G.active === 'heli' ? heli.pos : rover.pos);
@@ -550,7 +634,7 @@ function updateScience(dt) {
       G.scan = null;
       if (!t.scanned) { t.scanned = true; G.score += t.generic ? 5 : 30; }
       sound.chime('scan');
-      showCard(t, '分析完成！');
+      down(() => showCard(t, '分析完成！'));
     }
   }
   if (G.core) {
@@ -568,8 +652,8 @@ function updateScience(dt) {
       const t = c.target; G.core = null;
       t.sampled = true; G.tubes++; G.score += 60;
       sound.chime('sample');
-      toast('取得樣本「' + t.sample + '」！樣本管 ' + G.tubes + ' / ' + MAX_TUBES, 6000);
-      showCard(t, '岩芯已密封保存。');
+      tm('取得樣本「' + t.sample + '」！樣本管 ' + G.tubes + ' / ' + MAX_TUBES, 6000);
+      down(() => showCard(t, '岩芯已密封保存。'));
     }
   } else if (!G.scan) {
     rover.armWant = false;
@@ -588,29 +672,29 @@ function updateDiscovery() {
     const heliR = heli.landed ? 20 : Math.max(30, heli.agl * 3);
     if (!t.discovered && (dr < 55 || dh < heliR)) {
       t.discovered = true; G.score += 10;
-      toast('發現新地點：' + t.name + (dh < heliR && dr >= 55 ? '（機智號空中偵察）' : ''), 5000);
+      tm('發現新地點：' + t.name + (dh < heliR && dr >= 55 ? '（機智號空中偵察）' : ''), 5000);
       sound.chime('discover');
     }
     if (t.discovered && !t.visited && t.kind === 'landmark' && (dr < 22 || (dh < 30 && !heli.landed && heli.agl < 40))) {
       t.visited = true; G.score += 20;
-      toast('抵達「' + t.name + '」，點下方提示查看資料', 5000);
+      tm('抵達「' + t.name + '」，點下方提示查看資料', 5000);
     }
   }
 }
 
 // ---------- camera
-const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
+const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tq = new THREE.Quaternion();
 function updateCamera(dt, now) {
   const isR = G.active === 'rover';
-  const veh = isR ? rover : heli;
-  const focus = tmpV.copy(isR ? rover.root.position : heli.pos);
-  focus.y = isR ? rover.bodyY + 1.2 : heli.pos.y + 0.3;
-  camera.fov += ((firstPerson() ? cam.fov : 60) - camera.fov) * Math.min(1, dt * 6);
-  if (G.camMode === 0 || G.camMode === 3) {
-    const heading = isR ? rover.heading : heli.yaw;
+  const focus = tmpV.set(isR ? V.rx : V.hx, isR ? V.rby + 1.2 : V.hy + 0.3, isR ? V.rz : V.hz);
+  const m = G.camMode;
+  let fovT = 60;
+  camera.up.set(0, 1, 0);
+  if (m === 0 || m === cineMode()) {
+    const heading = isR ? V.rh : V.hyaw;
     const idle = now - cam.lastUser > 2.5;
-    if (G.camMode === 3) { cam.cine += dt * 0.08; cam.tYaw = heading + Math.PI + Math.sin(cam.cine) * 1.6; cam.tPitch = 0.15 + Math.sin(cam.cine * 0.7) * 0.12; cam.tDist = (isR ? 9 : 5) + Math.sin(cam.cine * 0.5) * 3; }
-    else if (idle && (isR ? Math.abs(rover.v) > 0.05 || Math.abs(rover.omega) > 0.02 : Math.hypot(heli.vel.x, heli.vel.z) > 0.8)) {
+    if (m === cineMode()) { cam.cine += dt * 0.08; cam.tYaw = heading + Math.PI + Math.sin(cam.cine) * 1.6; cam.tPitch = 0.15 + Math.sin(cam.cine * 0.7) * 0.12; cam.tDist = (isR ? 9 : 5) + Math.sin(cam.cine * 0.5) * 3; }
+    else if (idle && (isR ? Math.abs(V.rv) > 0.03 || Math.abs(V.rom) > 0.02 : Math.hypot(V.hvx, V.hvz) > 0.8)) {
       let d = heading + Math.PI - cam.tYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
       cam.tYaw += d * Math.min(1, dt * 0.8);
     }
@@ -625,34 +709,38 @@ function updateCamera(dt, now) {
     camera.lookAt(focus);
     if (isR && !G.scan) rover.aimMast(0, -0.1, dt);
   } else if (isR) {
-    if (G.camMode === 1) {
+    if (m === 1 || m === 2) {
       if (!G.scan) rover.aimMast(cam.lookYaw, cam.lookPitch, dt);
       rover.eye.getWorldPosition(camera.position);
-      tmpV2.set(0, 0, 1).applyQuaternion(rover.eye.getWorldQuaternion(new THREE.Quaternion()));
+      tmpV2.set(0, 0, 1).applyQuaternion(rover.eye.getWorldQuaternion(tq));
       camera.lookAt(tmpV2.add(camera.position));
+      fovT = m === 1 ? 72 : cam.fov;
     } else {
       rover.aimMast(0, -0.1, dt);
+      const rear = m === 4;
       rover.hazcam.getWorldPosition(camera.position);
-      const q = rover.body.getWorldQuaternion(new THREE.Quaternion());
-      tmpV2.set(Math.sin(cam.lookYaw), -0.35 + cam.lookPitch, Math.cos(cam.lookYaw)).applyQuaternion(q);
+      if (rear) camera.position.copy(rover.body.localToWorld(tmpV2.set(0, 0.76, -0.95)));
+      rover.body.getWorldQuaternion(tq);
+      tmpV2.set(Math.sin(cam.lookYaw) * (rear ? -1 : 1), -0.42 + cam.lookPitch, Math.cos(cam.lookYaw) * (rear ? -1 : 1)).applyQuaternion(tq);
       camera.lookAt(tmpV2.add(camera.position));
-      camera.fov = 100;
+      fovT = 104;
     }
   } else {
-    const eye = G.camMode === 1 ? heli.eyeRTE : heli.eyeNav;
+    const eye = m === 1 ? heli.eyeRTE : heli.eyeNav;
     eye.getWorldPosition(camera.position);
-    if (G.camMode === 1) {
-      const q = heli.tilt.getWorldQuaternion(new THREE.Quaternion());
-      tmpV2.set(Math.sin(cam.lookYaw) * 0.9, -0.42 + cam.lookPitch, Math.cos(cam.lookYaw) * 0.9).applyQuaternion(q);
-      camera.up.set(0, 1, 0);
+    if (m === 1) {
+      heli.tilt.getWorldQuaternion(tq);
+      tmpV2.set(Math.sin(cam.lookYaw) * 0.9, -0.42 + cam.lookPitch, Math.cos(cam.lookYaw) * 0.9).applyQuaternion(tq);
       camera.lookAt(tmpV2.add(camera.position));
+      fovT = 50;
     } else {
-      camera.fov = 60;
-      camera.up.set(Math.sin(heli.yaw), 0, Math.cos(heli.yaw));
+      fovT = 90;
+      camera.up.set(Math.sin(V.hyaw), 0, Math.cos(V.hyaw));
       camera.lookAt(camera.position.x, camera.position.y - 10, camera.position.z);
     }
   }
-  if (!(G.active === 'heli' && G.camMode === 2)) camera.up.set(0, 1, 0);
+  camera.fov += (fovT - camera.fov) * Math.min(1, dt * 6);
+  if (Math.abs(fovT - camera.fov) < 0.05) camera.fov = fovT;
   camera.near = firstPerson() ? 0.03 : 0.08;
   camera.updateProjectionMatrix();
 }
@@ -665,81 +753,152 @@ function lmst(t) { const h = Math.floor(t * 24), m = Math.floor((t * 24 - h) * 6
 function updateHUD() {
   const isR = G.active === 'rover';
   document.body.classList.toggle('veh-rover', isR); document.body.classList.toggle('veh-heli', !isR);
-  $('vname').textContent = isR ? '🚙 毅力號 Perseverance' : '🚁 機智號 Ingenuity';
+  $('vname').textContent = isR ? 'PERSEVERANCE 毅力號' : 'INGENUITY 機智號';
+  const D = linkDelay();
   let h = '';
   if (isR) {
-    const sp = Math.abs(rover.v * (1 - rover.slip));
-    const md = rover.mode === 'spin' ? '原地轉向' : rover.mode === 'arc' ? (rover.align < 0.99 ? '車輪轉向中' : rover.v >= 0 ? '前進' : '倒車') : '停車';
-    h += '<div><span class="k">狀態</span>' + md + '</div>';
+    const sp = Math.abs(V.rv * (1 - V.rslip));
+    const md = rover.goal ? 'AutoNav 自主導航' : V.rmode === 'spin' ? '原地轉向' : V.rmode === 'arc' ? (V.align < 0.99 ? '車輪轉向中' : V.rv >= 0 ? '前進' : '倒車') : '待命';
+    h += '<div><span class="k">模式</span>' + md + '</div>';
     h += '<div><span class="k">速度</span>' + (rover.realSpeed ? fmt(sp * 100, 1) + ' cm/s' : fmt(sp, 2) + ' m/s') + '</div>';
     h += '<div class="opt"><span class="k">里程</span>' + (rover.odo > 1000 ? fmt(rover.odo / 1000, 2) + ' km' : fmt(rover.odo, 0) + ' m') + '</div>';
-    h += '<div><span class="k">俯仰/側傾</span>' + fmt(rover.pitch * 57.3, 0) + '° / ' + fmt(rover.roll * 57.3, 0) + '°</div>';
-    if (rover.slip > 0.03) h += '<div><span class="k">打滑</span>' + fmt(rover.slip * 100, 0) + '%</div>';
+    h += '<div><span class="k">俯仰/側傾</span>' + fmt(V.rp * 57.3, 0) + '° / ' + fmt(V.rr * 57.3, 0) + '°</div>';
+    h += '<div class="opt"><span class="k">航向</span>' + Math.round((((Math.PI - V.rh) * 57.3) % 360 + 360) % 360) + '°</div>';
+    if (V.rslip > 0.03) h += '<div><span class="k">打滑</span>' + fmt(V.rslip * 100, 0) + '%</div>';
     h += '<div><span class="k">樣本管</span>' + G.tubes + ' / ' + MAX_TUBES + '</div>';
-    h += '<div class="opt"><span class="k">電力</span>MMRTG 約 110 W</div>';
   } else {
-    const d = Math.hypot(heli.pos.x - rover.pos.x, heli.pos.z - rover.pos.z);
-    h += '<div><span class="k">狀態</span>' + (heli.damaged ? '受損' : heli.landed ? (heli.armed ? '旋翼加速' : '已降落') : '飛行中') + '</div>';
-    h += '<div><span class="k">高度</span>' + fmt(Math.max(0, heli.agl), 1) + ' m</div>';
-    h += '<div><span class="k">水平速度</span>' + fmt(Math.hypot(heli.vel.x, heli.vel.z), 1) + ' m/s</div>';
-    h += '<div><span class="k">旋翼</span>' + Math.round(heli.rpm * 2537) + ' rpm</div>';
-    h += '<div><span class="k">電量</span>' + Math.round(heli.battery * 100) + '%' + bar(heli.battery, heli.battery < 0.2 ? '#ff7a5a' : '#7fd07a') + '</div>';
-    h += '<div><span class="k">訊號</span>' + (d < 600 ? '▮▮▮' : d < 1000 ? '▮▮▯' : '▮▯▯') + ' ' + Math.round(d) + ' m</div>';
-    h += '<div class="opt"><span class="k">飛行</span>第 ' + heli.flights + ' 次 ' + (heli.landed ? '' : fmt(heli.flightTime, 0) + ' s') + '</div>';
+    const d = Math.hypot(V.hx - V.rx, V.hz - V.rz);
+    h += '<div><span class="k">狀態</span>' + (V.hdamaged ? '受損' : heli.plan ? '執行飛行計畫' : V.hland ? (V.harmed ? '旋翼加速' : '已降落') : '飛行中') + '</div>';
+    h += '<div><span class="k">高度</span>' + fmt(Math.max(0, V.hagl), 1) + ' m</div>';
+    h += '<div><span class="k">水平速度</span>' + fmt(Math.hypot(V.hvx, V.hvz), 1) + ' m/s</div>';
+    h += '<div><span class="k">旋翼</span>' + Math.round(V.hrpm * 2537) + ' rpm</div>';
+    h += '<div><span class="k">電量</span>' + Math.round(V.hbat * 100) + '%' + bar(V.hbat, V.hbat < 0.2 ? '#ff7a5a' : '#5fd0a0') + '</div>';
+    h += '<div><span class="k">基地台</span>' + (d < 600 ? '▮▮▮' : d < 1000 ? '▮▮▯' : '▮▯▯') + ' ' + Math.round(d) + ' m</div>';
+    h += '<div class="opt"><span class="k">飛行</span>第 ' + V.hflights + ' 次 ' + (V.hland ? '' : fmt(V.hft, 0) + ' s') + '</div>';
   }
   $('stats').innerHTML = h;
-  $('clock').textContent = 'Sol ' + G.sol + '　' + lmst(G.solT) + ' LMST';
-  const f = isR ? rover.pos : heli.pos;
-  $('region').textContent = regionName(f.x, f.z) + '　' + (isR ? '' : '');
+  $('clock').textContent = 'SOL ' + G.sol + '　' + lmst(G.solT) + ' LMST';
+  const fx = isR ? V.rx : V.hx, fz = isR ? V.rz : V.hz;
+  $('region').textContent = regionName(fx, fz);
+  // link status line
+  const up = LINK.up.length;
+  let ls;
+  if (D <= 0.01) ls = '直接遙控（無通訊延遲）';
+  else {
+    const nx = LINK.up.find((c) => c.label);
+    ls = '▲ 上行 ' + (up ? up + ' 筆傳送中' + (nx ? '：' + nx.label + ' ' + fmtDur(Math.max(0, nx.t - G.clock)) : (LINK.up[0] ? ' ' + fmtDur(Math.max(0, LINK.up[0].t - G.clock)) : '')) : '待命') + '　▼ 下行延遲 ' + fmtDur(D);
+  }
+  $('linkline').textContent = ls;
   const found = targets.list.filter((t) => t.discovered).length;
   $('score').textContent = '科學點數 ' + G.score + '　·　已發現 ' + found + '/' + targets.list.length + '　·　樣本 ' + G.tubes;
-  // warnings
-  const w = isR ? rover.warn : heli.warn;
-  $('warn').textContent = w || '';
-  // prompts
+  $('warn').textContent = (isR ? V.rwarn : V.hwarn) || '';
+  // prompts (Earth decides from the latest telemetry)
   G.promptAction = null;
   let p = '';
   if (!G.scan && !G.core && !G.modal) {
-    if (isR) {
-      const n = nearestTarget(11, 'rock');
+    if (G.targetMode) p = '🎯 點地面設定導航目標';
+    else if (isR) {
+      const n = nearestTarget(11, 'rock', { x: V.rx, z: V.rz });
       if (n && inFront(n.t.x, n.t.z, 1.2)) {
-        if (n.d < 3.6 && !n.t.sampled && inFront(n.t.x, n.t.z, 0.75)) { p = K('G', '取樣') + '：鑽取「' + n.t.name + '」的岩芯'; G.promptAction = startCore; }
-        else if (!n.t.scanned) { p = K('F', '雷射') + '：分析「' + n.t.name + '」'; G.promptAction = startScan; }
+        if (n.d < 3.6 && !n.t.sampled && inFront(n.t.x, n.t.z, 0.75)) { p = K('G', '取樣') + '：鑽取「' + n.t.name + '」的岩芯'; G.promptAction = reqCore; }
+        else if (!n.t.scanned) { p = K('F', '雷射') + '：分析「' + n.t.name + '」'; G.promptAction = reqScan; }
         else { p = K('I', '資料') + '：查看「' + n.t.name + '」資料'; G.promptAction = openInfo; }
       }
     }
     if (!p) {
-      const n = nearestTarget(isR ? 26 : 35, 'landmark', isR ? rover.pos : heli.pos);
+      const n = nearestTarget(isR ? 26 : 35, 'landmark', { x: fx, z: fz });
       if (n) { p = K('I', '資料') + '：查看「' + n.t.name + '」'; G.promptAction = () => showCard(n.t); }
     }
-    if (!p && !isR && heli.landed && !heli.damaged) p = heli.battery < 0.98 ? '充電中 ' + Math.round(heli.battery * 100) + '%　·　' + (touchDev ? '按住「上升」起飛' : '按住空白鍵起飛') : (touchDev ? '按住「上升」起飛' : '按住空白鍵起飛');
+    if (!p && !isR && V.hland && !V.hdamaged && !heli.plan) p = (V.hbat < 0.98 ? '充電中 ' + Math.round(V.hbat * 100) + '%　·　' : '') + (touchDev ? '按住「上升」起飛，或用「自動飛行」' : '按住空白鍵起飛，或按 N 執行飛行計畫');
+    if (!p && G.waypoint && !rover.goal && !heli.plan) p = K('N', isR ? 'AutoNav' : '自動飛行') + '：前往導航目標';
   }
   $('prompt').textContent = p;
+  $('bNav').innerHTML = isR ? '🧭<small>AutoNav</small>' : '✈︎<small>自動飛行</small>';
   // waypoint
   if (G.waypoint) {
-    const dx = G.waypoint[0] - f.x, dz = G.waypoint[1] - f.z, d = Math.hypot(dx, dz);
-    let a = Math.atan2(dx, dz) - Math.atan2(camera.position.x - f.x, camera.position.z - f.z) - Math.PI;
+    const dx = G.waypoint[0] - fx, dz = G.waypoint[1] - fz, d = Math.hypot(dx, dz);
+    let a = Math.atan2(dx, dz) - Math.atan2(camera.position.x - fx, camera.position.z - fz) - Math.PI;
     a = Math.atan2(Math.sin(a), Math.cos(a));
     const arrows = ['⬆', '⬈', '➡', '⬊', '⬇', '⬋', '⬅', '⬉'];
     const idx = ((Math.round(-a / (Math.PI / 4)) % 8) + 8) % 8;
-    $('waypt').textContent = '導航標記 ' + arrows[idx] + ' ' + Math.round(d) + ' m';
-    if (d < 6) { G.waypoint = null; toast('已抵達導航標記'); }
+    $('waypt').textContent = '導航目標 ' + arrows[idx] + ' ' + Math.round(d) + ' m';
+    if (d < 3 && !rover.goal && !heli.plan) { G.waypoint = null; toast('已抵達導航目標'); }
   } else $('waypt').textContent = '';
+  if (S.tele) updateTele();
+  // camera feed caption
+  if (document.body.classList.contains('feed')) {
+    $('feedInfo').textContent = 'SOL ' + String(G.sol).padStart(4, '0') + '  LMST ' + fmtHMS(G.solT) + (D > 0.01 ? '  延遲 ' + fmtDur(D) : '') + '  ' + (G.camMode === 2 && isR ? 'f=' + Math.round(26 * 19 / cam.fov) + 'mm' : '');
+  }
 }
 
+function updateTele() {
+  const now = new Date();
+  const tw = new Date(now.getTime() + 8 * 3600000);
+  const two = (n) => (n < 10 ? '0' : '') + n;
+  const mt = marsTime(now);
+  const rel = relayPass(G.clock);
+  const lines = [
+    ['地球時間', tw.getUTCFullYear() + '-' + two(tw.getUTCMonth() + 1) + '-' + two(tw.getUTCDate()) + ' ' + two(tw.getUTCHours()) + ':' + two(tw.getUTCMinutes()) + ':' + two(tw.getUTCSeconds()) + ' 台灣'],
+    ['真實任務日', 'Sol ' + mt.sol + '　傑澤羅 ' + fmtHMS(mt.frac).slice(0, 5) + ' LMST'],
+    ['地火距離', (LINK.km / 1e8).toFixed(3) + ' 億 km（' + LINK.au.toFixed(3) + ' AU）'],
+    ['單程光行時間', fmtDur(LINK.owlt)],
+    ['遙控延遲', S.link === 'direct' ? '關閉' : S.link === 'comp' ? fmtDur(linkDelay()) + '（真實的 1/120）' : fmtDur(LINK.owlt) + '（真實）'],
+    ['深空網路', dsnStation(now) + ' 70 m 天線*'],
+    ['中繼衛星', rel.active ? rel.name + ' 過頂中，剩 ' + Math.round(rel.left) + ' s*' : '下一次：' + rel.name + ' ' + Math.round(rel.next) + ' s 後*'],
+    ['大氣溫度', airTemp(G.solT).toFixed(0) + ' °C　氣壓 ' + pressure(G.solT, G.sol).toFixed(2) + ' hPa*'],
+    ['風', Math.hypot(wind.x, wind.z).toFixed(1) + ' m/s'],
+    ['MMRTG', '約 110 W（鈽-238 衰變熱）'],
+    ['已下傳資料', G.downMb.toFixed(1) + ' Mb'],
+  ];
+  $('tele').innerHTML = '<div class="th">地面任務控制 · 遙測</div>' + lines.map(([k, v]) => '<div><span class="k">' + k + '</span><span class="v">' + v + '</span></div>').join('') +
+    (LINK.log.length && linkDelay() > 0.01 ? '<div class="th">指令佇列</div>' + LINK.log.map((c) => '<div class="q' + (c.t <= G.clock ? ' done' : '') + '">' + (c.t <= G.clock ? '✓ ' : '▲ ') + c.label + (c.t > G.clock ? '　' + fmtDur(c.t - G.clock) : '') + '</div>').join('') : '') +
+    '<div class="note">* 示意數值</div>';
+}
+function applyTele() { $('tele').classList.toggle('hidden', !S.tele); $('bTele').classList.toggle('on', !!S.tele); }
+
 // ---------- main loop
-let last = performance.now() / 1000, hudT = 0, miniT = 0, pathT = 0;
+let last = performance.now() / 1000, hudT = 0, miniT = 0, pathT = 0, histT = 0;
 const wind = new THREE.Vector3();
 const focusV = new THREE.Vector3();
+// what Earth currently sees (delayed telemetry). Filled every frame.
+const V = { rx: 0, rz: 0, rh: 0, rby: 0, rv: 0, rom: 0, rslip: 0, rmode: 'hold', rp: 0, rr: 0, rwarn: '', c: null, armT: 0,
+  hx: 0, hy: 0, hz: 0, hyaw: 0, hvx: 0, hvz: 0, hrpm: 0, hagl: 0, hland: true, hbat: 1, hwarn: '', hdamaged: false, harmed: false, hflights: 0, hft: 0 };
+function capture() {
+  return { t: G.clock, r: rover.snap(), h: heli.snap(), rw: rover.warn, hw: heli.warn, hv: [heli.vel.x, heli.vel.z], hb: heli.battery, hd: heli.damaged, ha: heli.armed, hf: heli.flights, hft: heli.flightTime, al: rover.align };
+}
+function fillV(f) {
+  const r = f.r, h = f.h;
+  V.rx = r.x; V.rz = r.z; V.rh = r.h; V.rby = r.by; V.rv = r.v; V.rom = r.om; V.rslip = r.slip; V.rmode = r.mode; V.rp = r.p; V.rr = r.r; V.rwarn = f.rw; V.c = r.c; V.armT = r.armT; V.align = f.al;
+  V.hx = h.x; V.hy = h.y; V.hz = h.z; V.hyaw = h.yaw; V.hvx = f.hv[0]; V.hvz = f.hv[1]; V.hrpm = h.rpm; V.hagl = h.agl; V.hland = h.landed; V.hbat = f.hb; V.hwarn = f.hw; V.hdamaged = f.hd; V.harmed = f.ha; V.hflights = f.hf; V.hft = f.hft;
+}
+let shown = null;
+function viewFrame() {
+  const D = linkDelay();
+  const H = LINK.hist;
+  if (D <= 0.01 || !H.length) return H.length ? H[H.length - 1] : capture();
+  const want = G.clock - D;
+  // long delays: frames arrive like downlinked images, a few seconds apart
+  const gap = D > 20 ? 3 : 0;
+  if (gap && shown && want - shown.t < gap) return shown;
+  while (H.length > 1 && H[1].t <= want) H.shift();
+  return H[0].t <= want ? H[0] : H[0];
+}
+
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now() / 1000;
   let dt = Math.min(0.05, now - last); last = now;
   if (document.hidden) return;
   if (G.started && !G.modal) step(dt, now);
-  else if (G.started) { updateCamera(dt, now); }
+  if (G.started) {
+    const f = viewFrame();
+    if (f !== shown) { shown = f; rover.applySnap(f.r); heli.applySnap(f.h); fillV(f); if (linkDelay() > 0.01) G.downMb += 0.02; }
+    if (!G.modal) earthSide(dt, now);
+    updateCamera(dt, now);
+  }
   const isR = G.active === 'rover';
-  focusV.copy(isR ? rover.pos : heli.pos);
+  focusV.set(isR ? V.rx : V.hx, isR ? V.rby : V.hy, isR ? V.rz : V.hz);
+  if (!G.started) focusV.copy(rover.pos);
   const env = sky.update(G.solT, focusV, camera, renderer);
   G.day = env.day;
   for (const m of envMats) m.envMapIntensity = 0.08 + env.day * 0.75;
@@ -748,67 +907,86 @@ function frame() {
   renderer.render(scene, camera);
 }
 
+// physics on Mars
 function step(dt, now) {
-  G.solT += dt * G.timeScale / 2400; // 1 sol = 40 real minutes
-  if (G.solT >= 1) { G.solT -= 1; G.sol++; toast('新的一個火星日開始了：Sol ' + G.sol); }
+  G.clock += dt;
+  if (S.time === 'real') { const m = marsTime(new Date()); G.solT = m.frac; G.sol = m.sol; }
+  else {
+    G.solT += dt * G.timeScale / 2400; // 1 sol = 40 real minutes
+    if (G.solT >= 1) { G.solT -= 1; G.sol++; tm('新的一個火星日開始了：Sol ' + G.sol); }
+  }
+  // --- Earth-side inputs, sent up the link
   const isR = G.active === 'rover';
-  // inputs
   const kf = (keys.w || keys.arrowup ? 1 : 0) - (keys.s || keys.arrowdown ? 1 : 0);
   const ks = (keys.a || keys.arrowleft ? 1 : 0) - (keys.d || keys.arrowright ? 1 : 0);
   let fwd = kf - joy.y * 1.05, side = ks - joy.x * 1.05;
   fwd = clamp(fwd, -1, 1); side = clamp(side, -1, 1);
   if (Math.abs(fwd) < 0.12) fwd = 0; if (Math.abs(side) < 0.12) side = 0;
-  const busy = !!(G.scan || G.core);
-  rover.update(dt, isR ? fwd : 0, isR ? side : 0, busy);
-  // heli
   let hx = 0, hz = 0, up = 0, yawIn = 0;
   if (!isR) {
     up = (keys[' '] || btn.up ? 1 : 0) - (keys.shift || keys.control || btn.down ? 1 : 0);
     yawIn = (keys.q ? 1 : 0) - (keys.e ? 1 : 0);
-    // camera-relative
-    const cy = Math.atan2(camera.position.x - heli.pos.x, camera.position.z - heli.pos.z) + Math.PI;
-    const camYaw = firstPerson() ? heli.yaw : cy;
+    const cy = Math.atan2(camera.position.x - V.hx, camera.position.z - V.hz) + Math.PI;
+    const camYaw = firstPerson() ? V.hyaw : cy;
     hx = Math.sin(camYaw) * fwd + Math.cos(camYaw) * side;
     hz = Math.cos(camYaw) * fwd - Math.sin(camYaw) * side;
   }
-  const rd = Math.hypot(heli.pos.x - rover.pos.x, heli.pos.z - rover.pos.z);
-  heli.update(dt, hx, hz, up, yawIn, rd, G.day || 0);
-  if (heli.event === 'takeoff') { toast('機智號起飛！這是第 ' + heli.flights + ' 次飛行'); }
-  if (heli.event === 'land') { toast('平穩降落。這次飛行 ' + heli.flightTime.toFixed(0) + ' 秒，最高 ' + heli.maxAlt.toFixed(1) + ' m'); sound.chime('land'); }
-  if (heli.event === 'hard') { toast('降落有點重，機身晃了一下'); sound.thump(); }
-  if (heli.event === 'crash') { toast('降落太快或地面太斜，旋翼葉片撞到地面受損！（真實的機智號在第 72 次飛行後也因葉片受損結束任務）', 9000); sound.thump(); sound.chime('warn'); }
-  wind.copy(heli.wind);
-
-  // dust from wheels
-  if (Math.abs(rover.v) > 0.03 || rover.mode === 'spin' && Math.abs(rover.omega) > 0.01) {
-    const sand = ground.sand(rover.pos.x, rover.pos.z);
-    const rate = (Math.abs(rover.v) * 6 + Math.abs(rover.omega) * 6) * (0.6 + sand * 1.5 + rover.slip * 3);
-    rover.contacts.forEach((c, i) => {
-      if (Math.random() < rate * dt) dust.emit(c.x + (Math.random() - 0.5) * 0.3, c.y + 0.05, c.z + (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.3, 0.15 + Math.random() * 0.25, (Math.random() - 0.5) * 0.3, 0.25 + Math.random() * 0.2, 2 + Math.random() * 2, 0.35, 1);
-    });
-    // tracks from the middle wheels
-    const side = new THREE.Vector3(Math.cos(rover.heading), 0, -Math.sin(rover.heading));
-    tracks.add(0, rover.contacts[1], side, 0.4, (x, z) => height(x, z, 1));
-    tracks.add(1, rover.contacts[4], side, 0.4, (x, z) => height(x, z, 1));
+  const inp = { fwd: isR ? fwd : 0, side: isR ? side : 0, hx, hz, up, yaw: yawIn, act: G.active };
+  const key = [inp.fwd, inp.side, hx.toFixed(2), hz.toFixed(2), up, yawIn, inp.act].join(',');
+  const D = linkDelay();
+  if (key !== LINK.lastSent) {
+    LINK.lastSent = key;
+    if (D <= 0.01) LINK.cur = inp; else LINK.up.push({ t: G.clock + D, inp });
+    if (D > 0.01 && (inp.fwd || inp.side || up || hx || hz)) LINK.sending = G.clock + D;
   }
-  // rotor downwash dust
-  if (heli.rpm > 0.6 && heli.agl < 5) {
-    const k = (5 - heli.agl) / 5 * heli.rpm;
-    for (let i = 0; i < 3; i++) if (Math.random() < k) {
-      const a = Math.random() * 6.283, r = 0.4 + Math.random() * 1.2;
-      const x = heli.pos.x + Math.cos(a) * r, z = heli.pos.z + Math.sin(a) * r;
-      dust.emit(x, height(x, z, 1) + 0.05, z, Math.cos(a) * (1.5 + Math.random() * 2), 0.1 + Math.random() * 0.4, Math.sin(a) * (1.5 + Math.random() * 2), 0.35, 1.5 + Math.random(), 0.3, 1.05);
+  // --- arrivals on Mars
+  while (LINK.up.length && LINK.up[0].t <= G.clock) {
+    const c = LINK.up.shift();
+    if (c.inp) LINK.cur = c.inp; else c.fn();
+  }
+  LINK.up.sort((a, b) => a.t - b.t);
+  const ci = LINK.cur;
+  const busy = !!(G.scan || G.core);
+  // rover: manual input overrides AutoNav
+  let rf = ci.act === 'rover' ? ci.fwd : 0, rs = ci.act === 'rover' ? ci.side : 0;
+  if (rover.goal) {
+    if (rf || rs) { rover.goal = null; tm('AutoNav 已被手動指令取消'); }
+    else {
+      const a = rover.autonavInput(rover.goal, dt);
+      if (a.done) { rover.goal = null; tm('🧭 AutoNav 抵達目標'); sound.chime('land'); }
+      else if (a.blocked) { rover.navStuck = (rover.navStuck || 0) + dt; if (rover.navStuck > 6) { rover.goal = null; tm('AutoNav 停止：前方找不到安全路徑，請重新規劃', 6000); } }
+      else { rf = a.fwd; rs = a.side; rover.navStuck = 0; }
     }
   }
-  dust.update(dt, wind);
-  sparks.update(dt);
+  rover.update(dt, rf, rs, busy);
+  // helicopter: manual input or the uploaded flight plan
+  let fx = ci.act === 'heli' ? ci.hx : 0, fz = ci.act === 'heli' ? ci.hz : 0, fu = ci.act === 'heli' ? ci.up : 0, fy = ci.act === 'heli' ? ci.yaw : 0;
+  if (heli.plan) {
+    const P = heli.plan;
+    if (fx || fz || fu) { heli.plan = null; tm('飛行計畫已被手動指令取消'); }
+    else {
+      const dx = P.x - heli.pos.x, dz = P.z - heli.pos.z, d = Math.hypot(dx, dz);
+      if (P.phase === 'up') { fu = 1; if (!heli.landed && heli.agl > P.alt - 1) P.phase = 'cruise'; }
+      if (P.phase === 'cruise') {
+        fu = clamp((P.alt - heli.agl) * 0.5, -1, 1);
+        const k = Math.min(0.62, d / 10);
+        fx = (dx / (d || 1)) * k; fz = (dz / (d || 1)) * k;
+        if (d < 1.2 && Math.hypot(heli.vel.x, heli.vel.z) < 0.6) P.phase = 'down';
+      }
+      if (P.phase === 'down') { fu = heli.agl > 2 ? -1 : -0.5; fx = dx * 0.1; fz = dz * 0.1; if (heli.landed) { heli.plan = null; tm('🚁 飛行計畫完成，機智號已降落'); } }
+      if (heli.battery < 0.1 && P.phase !== 'down') { P.phase = 'down'; tm('電量不足，機智號提前降落'); }
+      if (heli.damaged) heli.plan = null;
+    }
+  }
+  const rd = Math.hypot(heli.pos.x - rover.pos.x, heli.pos.z - rover.pos.z);
+  heli.update(dt, fx, fz, fu, fy, rd, G.day || 0);
+  if (heli.event === 'takeoff') { tm('機智號起飛！這是第 ' + heli.flights + ' 次飛行'); }
+  if (heli.event === 'land') { tm('平穩降落。這次飛行 ' + heli.flightTime.toFixed(0) + ' 秒，最高 ' + heli.maxAlt.toFixed(1) + ' m'); down(() => sound.chime('land')); }
+  if (heli.event === 'hard') { tm('降落有點重，機身晃了一下'); down(() => sound.thump()); }
+  if (heli.event === 'crash') { tm('降落太快或地面太斜，旋翼葉片撞到地面受損！（真實的機智號在第 72 次飛行後也因葉片受損結束任務）', 9000); down(() => { sound.thump(); sound.chime('warn'); }); }
+  wind.copy(heli.wind);
   updateScience(dt);
   updateDiscovery();
-  updateCamera(dt, now);
-  airDust.update(dt, camera.position, wind, height(camera.position.x, camera.position.z, 4));
-  devils.update(dt, now, isR ? rover.pos : heli.pos, (x, z) => height(x, z, 8), G.day || 0);
-  if (G.waypoint) { beacon.visible = true; beacon.position.set(G.waypoint[0], height(G.waypoint[0], G.waypoint[1], 2), G.waypoint[1]); } else beacon.visible = false;
-
   // path breadcrumb
   pathT += dt;
   if (pathT > 0.5) {
@@ -817,23 +995,56 @@ function step(dt, now) {
     if (!lp || Math.hypot(lp[0] - rover.pos.x, lp[1] - rover.pos.z) > 2) G.path.push([Math.round(rover.pos.x * 10) / 10, Math.round(rover.pos.z * 10) / 10]);
     if (G.path.length > 5000) G.path.splice(0, 1000);
   }
-  // mission boundary
-  const R0 = Math.hypot(rover.pos.x, rover.pos.z);
-  if (R0 > 2600) { rover.warn = '已到任務規劃範圍的邊緣'; }
+  if (Math.hypot(rover.pos.x, rover.pos.z) > 2600) rover.warn = '已到任務規劃範圍的邊緣';
+  // telemetry history for the downlink
+  histT -= dt;
+  const Dl = linkDelay();
+  if (histT <= 0) { histT = Dl > 20 ? 0.5 : 0; LINK.hist.push(capture()); }
+  const keep = Dl + 2;
+  while (LINK.hist.length > 2 && LINK.hist[1].t < G.clock - keep) LINK.hist.shift();
+}
 
+// what happens on the screen on Earth: dust, tracks and sound follow the delayed telemetry
+function earthSide(dt, now) {
+  G.eclock = (G.eclock || 0) + dt;
+  while (LINK.down.length && LINK.down[0].t <= G.clock) LINK.down.shift().fn();
+  LINK.down.sort((a, b) => a.t - b.t);
+  const isR = G.active === 'rover';
+  if (V.c && (Math.abs(V.rv) > 0.03 || (V.rmode === 'spin' && Math.abs(V.rom) > 0.01))) {
+    const sand = ground.sand(V.rx, V.rz);
+    const rate = (Math.abs(V.rv) * 6 + Math.abs(V.rom) * 6) * (0.6 + sand * 1.5 + V.rslip * 3);
+    V.c.forEach((c) => {
+      if (Math.random() < rate * dt) dust.emit(c[0] + (Math.random() - 0.5) * 0.3, c[1] + 0.05, c[2] + (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.3, 0.15 + Math.random() * 0.25, (Math.random() - 0.5) * 0.3, 0.25 + Math.random() * 0.2, 2 + Math.random() * 2, 0.35, 1);
+    });
+    const sideV = new THREE.Vector3(Math.cos(V.rh), 0, -Math.sin(V.rh));
+    tracks.add(0, new THREE.Vector3(V.c[1][0], V.c[1][1], V.c[1][2]), sideV, 0.4, (x, z) => height(x, z, 1));
+    tracks.add(1, new THREE.Vector3(V.c[4][0], V.c[4][1], V.c[4][2]), sideV, 0.4, (x, z) => height(x, z, 1));
+  }
+  if (V.hrpm > 0.6 && V.hagl < 5) {
+    const k = (5 - V.hagl) / 5 * V.hrpm;
+    for (let i = 0; i < 3; i++) if (Math.random() < k) {
+      const a = Math.random() * 6.283, r = 0.4 + Math.random() * 1.2;
+      const x = V.hx + Math.cos(a) * r, z = V.hz + Math.sin(a) * r;
+      dust.emit(x, height(x, z, 1) + 0.05, z, Math.cos(a) * (1.5 + Math.random() * 2), 0.1 + Math.random() * 0.4, Math.sin(a) * (1.5 + Math.random() * 2), 0.35, 1.5 + Math.random(), 0.3, 1.05);
+    }
+  }
+  dust.update(dt, wind);
+  sparks.update(dt);
+  airDust.update(dt, camera.position, wind, height(camera.position.x, camera.position.z, 4));
+  devils.update(dt, now, isR ? rover.pos : heli.pos, (x, z) => height(x, z, 8), G.day || 0);
+  if (G.waypoint) { beacon.visible = true; beacon.position.set(G.waypoint[0], height(G.waypoint[0], G.waypoint[1], 2), G.waypoint[1]); } else beacon.visible = false;
   // audio
-  const cd = camera.position.distanceTo(rover.root.position);
-  const hd = camera.position.distanceTo(heli.pos);
-  const toH = heli.pos.clone().sub(camera.position); const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const rp = new THREE.Vector3(V.rx, V.rby, V.rz), hp = new THREE.Vector3(V.hx, V.hy, V.hz);
+  const cd = camera.position.distanceTo(rp), hd = camera.position.distanceTo(hp);
+  const toH = hp.sub(camera.position); const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   sound.update(dt, {
     night: (G.day || 0) < 0.3,
-    roverSpeed: Math.abs(rover.v) / (rover.realSpeed ? 0.042 : 1.5),
-    steerMotor: Math.min(1, rover.wheels.reduce((a, w) => a + Math.abs(w.target - w.angle), 0)) + (rover.mode === 'spin' && Math.abs(rover.omega) > 0.01 ? 0.5 : 0) + (rover.armWant !== undefined && rover.armT > 0.01 && rover.armT < 0.99 ? 0.6 : 0),
-    roverAudible: 1 / (1 + cd / 6), slip: rover.slip,
-    heliRpm: heli.rpm, heliGain: 1 / (1 + hd / 4), heliNear: hd < 15 && heli.rpm > 0.3,
+    roverSpeed: Math.abs(V.rv) / (rover.realSpeed ? 0.042 : 1.5),
+    steerMotor: (V.align !== undefined && V.align < 0.98 ? 0.8 : 0) + (V.rmode === 'spin' && Math.abs(V.rom) > 0.01 ? 0.5 : 0) + (V.armT > 0.01 && V.armT < 0.99 ? 0.6 : 0),
+    roverAudible: 1 / (1 + cd / 6), slip: V.rslip,
+    heliRpm: V.hrpm, heliGain: 1 / (1 + hd / 4), heliNear: hd < 15 && V.hrpm > 0.3,
     heliPan: clamp(toH.normalize().dot(right), -1, 1) * 0.8,
   });
-
   hudT += dt; miniT += dt;
   if (hudT > 0.12) { hudT = 0; updateHUD(); }
   if (miniT > 0.25) { miniT = 0; drawMini(); }
@@ -844,6 +1055,7 @@ function bootTerrain() {
   // pre-build the terrain around the start
   const pos = new THREE.Vector3();
   let n = 0;
+  fillV(capture());
   updateCamera(0.016, 0);
   const tick = () => {
     const left = terrain.update(camera.position, 12, 60);
@@ -863,6 +1075,7 @@ function begin(cont) {
   sound.start();
   sound.setMusic(S.music, S.musicV); sound.setSfx(S.sfx, S.sfxV);
   if (cont) load(); else { localStorage.removeItem('mr.save'); }
+  LINK.hist.length = 0; fillV(capture()); applyTele();
   G.started = true;
   $('start').classList.add('hidden');
   $('hud').classList.remove('hidden');
@@ -870,13 +1083,13 @@ function begin(cont) {
   showCamLabel();
   resize();
   if (!cont) {
-    toast('歡迎來到火星傑澤羅隕石坑！你正操控毅力號探測車', 6000);
-    setTimeout(() => toast(touchDev ? '左下搖桿駕駛，右上 🗺️ 看地圖，🚁 切換到機智號' : 'W A S D 駕駛，Tab 切換到機智號，M 看地圖，C 換鏡頭', 7000), 1500);
-    setTimeout(() => toast('任務：找出岩石目標，用雷射分析、鑽取樣本，尋找古代生命的線索', 7000), 4000);
+    toast('歡迎來到地面任務控制室。毅力號在 ' + (LINK.km / 1e8).toFixed(2) + ' 億公里外的傑澤羅隕石坑', 6500);
+    setTimeout(() => toast('無線電單程要走 ' + fmtDur(LINK.owlt) + '。遊戲先把延遲壓縮成 ' + fmtDur(linkDelay()) + '：你的指令和看到的畫面都會晚到', 8000), 1800);
+    setTimeout(() => toast(touchDev ? '左下搖桿直接駕駛，或點「目標」再點地面、按「AutoNav」讓它自己開過去' : 'W A S D 直接駕駛，或按 T 點地面設目標、按 N 讓 AutoNav 自己開過去。Tab 切換機智號，C 換相機', 8000), 4500);
   } else toast('歡迎回來，Sol ' + G.sol);
 }
 $('bStart').addEventListener('click', () => begin(false));
 $('bContinue').addEventListener('click', () => begin(true));
 frame();
 setTimeout(bootTerrain, 30);
-window.__game = { tp(x, z, h) { rover.place(x, z, h || 0); for (let i = 0; i < 30; i++) step(0.016, i); terrain.update(camera.position, 10, 3000); rocks.last.set(1e9, 1e9); rocks.update(rover.pos); }, G, rover, heli, terrain, camera, targets, sound, keys, step, renderer, scene, cam, showCamLabel };
+window.__game = { LINK, V, S, tp(x, z, h) { rover.place(x, z, h || 0); LINK.hist.length = 0; for (let i = 0; i < 30; i++) step(0.016, i); fillV(capture()); shown = null; terrain.update(camera.position, 10, 3000); rocks.last.set(1e9, 1e9); rocks.update(rover.pos); }, G, rover, heli, terrain, camera, targets, sound, keys, step, renderer, scene, cam, showCamLabel };

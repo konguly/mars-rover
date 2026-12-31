@@ -81,6 +81,19 @@ export class Terrain {
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
       hs[j * G + i] = height(x0 + (i - 1) * sp, z0 + (j - 1) * sp, sp);
     }
+    // stitch edges to what a one-level-coarser neighbour renders, so LOD borders meet without cracks
+    const S2 = sp * 2;
+    const eh = (i, j) => {
+      const x = x0 + i * sp, z = z0 + j * sp;
+      const onX = (j === 0 || j === N), onZ = (i === 0 || i === N);
+      if (onX && (i & 1)) return (height(x - sp, z, S2) + height(x + sp, z, S2)) / 2;
+      if (onZ && (j & 1)) return (height(x, z - sp, S2) + height(x, z + sp, S2)) / 2;
+      return height(x, z, S2);
+    };
+    for (let k = 0; k <= N; k++) {
+      hs[1 * G + (k + 1)] = eh(k, 0); hs[(N + 1) * G + (k + 1)] = eh(k, N);
+      hs[(k + 1) * G + 1] = eh(0, k); hs[(k + 1) * G + (N + 1)] = eh(N, k);
+    }
     const V = (N + 1) * (N + 1);
     const SK = 4 * N;
     const pos = new Float32Array((V + SK + 4) * 3);

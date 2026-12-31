@@ -10,11 +10,13 @@ const RPM = 2537;
 function bladeGeometry() {
   // tapered, slightly twisted blade, 0.6 m long
   const shape = new THREE.Shape();
-  shape.moveTo(0.05, -0.012);
-  shape.bezierCurveTo(0.2, -0.05, 0.42, -0.045, 0.6, -0.012);
-  shape.lineTo(0.6, 0.012);
-  shape.bezierCurveTo(0.42, 0.035, 0.2, 0.03, 0.05, 0.012);
-  shape.lineTo(0.05, -0.012);
+  // paddle-like carbon blade: narrow root, widest around 70% span, rounded tip
+  shape.moveTo(0.04, -0.01);
+  shape.bezierCurveTo(0.18, -0.03, 0.36, -0.055, 0.5, -0.05);
+  shape.bezierCurveTo(0.58, -0.045, 0.605, -0.02, 0.605, 0.0);
+  shape.bezierCurveTo(0.605, 0.02, 0.58, 0.03, 0.5, 0.03);
+  shape.bezierCurveTo(0.36, 0.035, 0.18, 0.02, 0.04, 0.01);
+  shape.lineTo(0.04, -0.01);
   const g = new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false, steps: 1 });
   g.rotateX(Math.PI / 2);
   return g;
@@ -28,45 +30,56 @@ export class Heli {
     scene.add(this.root);
     this.tilt = new THREE.Group(); this.root.add(this.tilt);
     const t = this.tilt;
-    // fuselage (wrapped in insulating film)
-    box(0.14, 0.15, 0.19, M.copper, 0, 0.19, 0, t);
-    box(0.145, 0.02, 0.195, M.gold, 0, 0.27, 0, t);
-    // cameras on the bottom: navigation (down) and RTE colour camera (oblique)
-    box(0.03, 0.02, 0.03, M.black, 0, 0.107, 0.03, t);
-    box(0.03, 0.03, 0.03, M.black, 0.04, 0.12, 0.09, t);
-    // legs (carbon fibre) with feet
+    // fuselage (136 x 195 x 163 mm), wrapped in insulating film; electronics and batteries inside
+    box(0.136, 0.163, 0.195, M.copper, 0, 0.19, 0, t);
+    box(0.14, 0.012, 0.2, M.gold, 0, 0.275, 0, t);
+    box(0.14, 0.012, 0.2, M.gold, 0, 0.105, 0, t);
+    // cameras on the bottom: navigation (down) and RTE colour camera (oblique), plus the radio antenna
+    box(0.03, 0.02, 0.03, M.black, 0, 0.098, 0.03, t);
+    const rte = box(0.035, 0.03, 0.03, M.black, 0.04, 0.11, 0.095, t); rte.rotation.x = 0.4;
+    const ant = cyl(0.004, 0.004, 0.1, M.alu, 6, t); ant.position.set(-0.05, 0.33, -0.08);
+    // four carbon-fibre legs with a knee bend, small feet
     for (let i = 0; i < 4; i++) {
       const a = Math.PI / 4 + (i * Math.PI) / 2;
-      const top = new THREE.Vector3(Math.cos(a) * 0.08, 0.16, Math.sin(a) * 0.08);
-      const foot = new THREE.Vector3(Math.cos(a) * 0.34, 0.012, Math.sin(a) * 0.34);
-      rod(top, foot, 0.007, M.carbon, t);
-      const f = cyl(0.025, 0.025, 0.012, M.carbon, 10, t); f.position.copy(foot);
+      const top = new THREE.Vector3(Math.cos(a) * 0.075, 0.15, Math.sin(a) * 0.075);
+      const knee = new THREE.Vector3(Math.cos(a) * 0.2, 0.11, Math.sin(a) * 0.2);
+      const foot = new THREE.Vector3(Math.cos(a) * 0.33, 0.014, Math.sin(a) * 0.33);
+      rod(top, knee, 0.0075, M.carbon, t);
+      rod(knee, foot, 0.0065, M.carbon, t);
+      const f = cyl(0.022, 0.026, 0.014, M.carbon, 10, t); f.position.copy(foot);
+      box(0.012, 0.03, 0.012, M.alu, top.x, top.y, top.z, t);
     }
-    // mast and rotors
-    cyl(0.012, 0.012, 0.28, M.alu, 8, t).position.y = 0.38;
-    const hubL = cyl(0.05, 0.05, 0.05, M.dark, 12, t); hubL.position.y = 0.3;
-    const hubU = cyl(0.04, 0.04, 0.04, M.dark, 12, t); hubU.position.y = 0.42;
+    // mast with swashplates and servos under each rotor
+    cyl(0.014, 0.016, 0.24, M.alu, 10, t).position.y = 0.38;
+    for (const [y, r] of [[0.305, 0.05], [0.415, 0.04]]) {
+      const sw = cyl(r, r, 0.012, M.alu, 16, t); sw.position.y = y;
+      for (let k = 0; k < 3; k++) { const a = k * 2.094; const sv = box(0.02, 0.03, 0.026, M.black, Math.cos(a) * (r + 0.012), y - 0.02, Math.sin(a) * (r + 0.012), t); sv.rotation.y = -a; }
+    }
+    const hubL = cyl(0.03, 0.03, 0.03, M.dark, 12, t); hubL.position.y = 0.33;
+    const hubU = cyl(0.028, 0.028, 0.03, M.dark, 12, t); hubU.position.y = 0.44;
     const bg = bladeGeometry();
     this.rotors = [];
     for (const [y, dir] of [[0.33, 1], [0.44, -1]]) {
       const r = new THREE.Group(); r.position.y = y; t.add(r);
       for (let k = 0; k < 2; k++) {
         const b = new THREE.Mesh(bg, M.carbon); b.castShadow = true;
-        b.rotation.y = k * Math.PI; b.rotation.x = dir * 0.08;
+        b.rotation.y = k * Math.PI; b.rotation.x = dir * 0.06;
         r.add(b);
+        const root = box(0.06, 0.012, 0.03, M.alu, 0, 0, 0, r); root.rotation.y = k * Math.PI; root.position.x = (k ? -1 : 1) * 0.04;
       }
       this.rotors.push({ g: r, dir });
     }
     // motion-blurred rotor discs
     const discMat = new THREE.MeshBasicMaterial({ color: 0x3a3634, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
     this.discs = [0.33, 0.44].map((y) => {
-      const d = new THREE.Mesh(new THREE.RingGeometry(0.05, 0.6, 40), discMat);
+      const d = new THREE.Mesh(new THREE.RingGeometry(0.05, 0.605, 48), discMat);
       d.rotation.x = -Math.PI / 2; d.position.y = y; t.add(d); return d;
     });
     this.discMat = discMat;
-    // solar panel on top
-    box(0.42, 0.012, 0.165, M.solar, 0, 0.49, 0, t);
-    box(0.43, 0.006, 0.17, M.alu, 0, 0.483, 0, t);
+    // solar panel on top of the mast (425 x 165 mm)
+    box(0.425, 0.01, 0.165, M.solar, 0, 0.5, 0, t);
+    box(0.435, 0.008, 0.175, M.alu, 0, 0.493, 0, t);
+    box(0.03, 0.02, 0.03, M.dark, 0, 0.48, 0, t);
     this.eyeRTE = new THREE.Object3D(); this.eyeRTE.position.set(0, 0.12, 0.1); t.add(this.eyeRTE);
     this.eyeNav = new THREE.Object3D(); this.eyeNav.position.set(0, 0.1, 0); t.add(this.eyeNav);
 
@@ -190,6 +203,19 @@ export class Heli {
     this.rotors.forEach((r) => { r.g.rotation.y += step * r.dir; r.g.visible = this.rpm < 0.85; });
     this.discMat.opacity = clamp((this.rpm - 0.3) * 0.5, 0, 0.22);
     this.sync();
+  }
+
+  snap() {
+    return { x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw, tx: this.tilt.rotation.x, tz: this.tilt.rotation.z,
+      r0: this.rotors[0].g.rotation.y, r1: this.rotors[1].g.rotation.y, vis: this.rotors[0].g.visible, disc: this.discMat.opacity,
+      rpm: this.rpm, agl: this.agl, landed: this.landed };
+  }
+  applySnap(s) {
+    this.root.position.set(s.x, s.y, s.z); this.root.rotation.set(0, s.yaw, 0);
+    this.tilt.rotation.set(s.tx, 0, s.tz, 'YXZ');
+    this.rotors[0].g.rotation.y = s.r0; this.rotors[1].g.rotation.y = s.r1;
+    this.rotors.forEach((r) => { r.g.visible = s.vis; });
+    this.discMat.opacity = s.disc;
   }
 
   sync() {
