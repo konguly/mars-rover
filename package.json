@@ -7,7 +7,7 @@
     "build": "./build.sh"
   },
   "dependencies": {
-    "three": "^0.162.0"
+    "three": "0.162.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
